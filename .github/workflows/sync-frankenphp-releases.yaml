@@ -1,0 +1,58 @@
+name: Sync FrankenPHP releases
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  sync-releases:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find new FrankenPHP releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          mapfile -t upstream_tags < <(
+            gh api --paginate repos/dunglas/frankenphp/releases \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+          )
+          mapfile -t published_tags < <(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+              --jq '.[] | select(.draft == false) | .tag_name'
+          )
+
+          # Use the newest already-published upstream tag as the checkpoint.
+          new_tags=()
+          checkpoint_found=false
+          for tag in "${upstream_tags[@]}"; do
+            if [[ " ${published_tags[*]} " == *" ${tag} "* ]]; then
+              checkpoint_found=true
+              break
+            fi
+            new_tags+=("$tag")
+          done
+
+          # On first run, publish only the current upstream release rather than
+          # creating releases for the entire upstream history.
+          if [[ "$checkpoint_found" == false && ${#new_tags[@]} -gt 1 ]]; then
+            new_tags=("${new_tags[0]}")
+          fi
+
+          for ((i=${#new_tags[@]}-1; i>=0; i--)); do
+            tag="${new_tags[i]}"
+            echo "Creating release ${tag}"
+            gh release create "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$tag" \
+              --generate-notes
+            gh workflow run ci.yaml \
+              --repo "$GITHUB_REPOSITORY" \
+              --ref "$tag"
+          done
